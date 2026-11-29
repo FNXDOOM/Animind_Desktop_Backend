@@ -652,6 +652,7 @@ func TestStaleForceReadyCannotCrossIntoANewGate(t *testing.T) {
 func TestPauseCancelsAnOpenGate(t *testing.T) {
 	h := newMemHub(t, nil)
 	room, peers := roomWith(h, "PAUSE", "host", "member")
+	hostRec := record(t, peers[0])
 	memberRec := record(t, peers[1])
 
 	h.handlePlay(peers[0], inbound{Args: emit(t, timeRequest{CurrentTime: 5})}, room)
@@ -659,6 +660,12 @@ func TestPauseCancelsAnOpenGate(t *testing.T) {
 		t.Fatal("expected the gate to open")
 	}
 	h.handlePause(peers[0], inbound{Args: emit(t, timeRequest{CurrentTime: 5})}, room)
+
+	if raw, ok := hostRec.waitFor("pause", time.Second); !ok {
+		t.Fatal("the sender needs the authoritative pause to freeze its projected room clock")
+	} else if pause := decode[pausePayload](t, raw); pause.CurrentTime != 5 || pause.GroupState != groupStatePaused {
+		t.Fatalf("sender received incorrect pause: %+v", pause)
+	}
 
 	raw, ok := memberRec.waitFor("pause", time.Second)
 	if !ok {

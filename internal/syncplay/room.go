@@ -782,11 +782,11 @@ func (h *Hub) handlePause(p *peer, in inbound, room *Room) {
 	}
 	room.mu.Unlock()
 
-	// Stopping is not scheduled: a member that pauses 200 ms late has not desynchronised
-	// anyone, whereas a member that starts 200 ms early has.
+	// Send the pause to the sender too: its local player may already be stopped, but
+	// its projected room clock and any scheduled start need the authoritative pause.
 	room.broadcast(h, "pause", &pausePayload{
 		CurrentTime: req.CurrentTime, FromUserID: p.userID, GroupState: state, SentAt: nowMillis(),
-	}, p.sid)
+	}, "")
 }
 
 func (h *Hub) handleSeek(p *peer, in inbound, room *Room) {
