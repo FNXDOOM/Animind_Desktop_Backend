@@ -24,10 +24,15 @@ type User struct {
 	PasswordHash    *string    `json:"-"`
 	IsAdmin         bool       `json:"is_admin"`
 	CanDownload     bool       `json:"can_download"`
-	FailedLogins    int        `json:"-"`
-	LockedUntil     *time.Time `json:"-"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	// AccountStatus gates every session and media request. pending accounts cannot sign in
+	// until an administrator approves them.
+	AccountStatus string     `json:"account_status"`
+	FriendCode    *string    `json:"-"`
+	ApprovedAt    *time.Time `json:"approved_at,omitempty"`
+	FailedLogins  int        `json:"-"`
+	LockedUntil   *time.Time `json:"-"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
 }
 
 // PublicUser is the shape returned to clients: no hash, no lock counters.
@@ -36,10 +41,11 @@ type PublicUser struct {
 	Email       string    `json:"email"`
 	Username    string    `json:"username"`
 	AvatarURL   *string   `json:"avatar_url"`
-	IsAdmin     bool      `json:"is_admin"`
-	CanDownload bool      `json:"can_download"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	IsAdmin       bool      `json:"is_admin"`
+	CanDownload   bool      `json:"can_download"`
+	AccountStatus string    `json:"account_status"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 // Public projects a User onto its client-visible form.
@@ -49,7 +55,8 @@ func (u *User) Public() *PublicUser {
 	}
 	return &PublicUser{
 		ID: u.ID, Email: u.Email, Username: u.Username, AvatarURL: u.AvatarURL,
-		IsAdmin: u.IsAdmin, CanDownload: u.CanDownload, CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
+		IsAdmin: u.IsAdmin, CanDownload: u.CanDownload, AccountStatus: u.AccountStatus,
+		CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
 	}
 }
 

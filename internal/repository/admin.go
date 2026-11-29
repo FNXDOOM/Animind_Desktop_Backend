@@ -29,7 +29,7 @@ func (s *Store) ListUsersWithSessions(ctx context.Context, search string, limit,
 
 	rows, err := s.pool.Query(ctx, `
 		select u.id::text, u.email, u.username, u.avatar_url, u.is_admin, u.can_download,
-		       u.created_at, u.updated_at,
+		       u.account_status, u.created_at, u.updated_at,
 		       (select count(*) from animind_web_sessions w
 		         where w.user_id = u.id and w.revoked_at is null and w.expires_at > now()),
 		       (select count(*) from desktop_auth_sessions d
@@ -47,7 +47,7 @@ func (s *Store) ListUsersWithSessions(ctx context.Context, search string, limit,
 	for rows.Next() {
 		var u AdminUserRow
 		if err := rows.Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.IsAdmin, &u.CanDownload,
-			&u.CreatedAt, &u.UpdatedAt, &u.WebSessions, &u.DesktopDevices); err != nil {
+			&u.AccountStatus, &u.CreatedAt, &u.UpdatedAt, &u.WebSessions, &u.DesktopDevices); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, u)

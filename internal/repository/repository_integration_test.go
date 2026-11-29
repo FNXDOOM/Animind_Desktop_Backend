@@ -14,6 +14,7 @@ import (
 
 	"animind-backend-go/internal/config"
 	"animind-backend-go/internal/database"
+	"animind-backend-go/internal/sharing"
 )
 
 // discardLogger keeps migration and repository output out of the test log.
@@ -54,7 +55,10 @@ func newTestStore(t *testing.T) *Store {
 	store := New(db)
 	// Each run starts clean: emails are unique per test, but sessions and library rows accumulate.
 	if _, err := db.Pool.Exec(ctx, `
-		truncate table watch_parties, watch_party_participants, user_preferences,
+		truncate table notifications, admin_audit_log, profile_shares,
+		         collection_grants, collection_items, media_collections,
+		         user_blocks, friendships, invitation_redemptions, invitations,
+		         platform_owner, watch_parties, watch_party_participants, user_preferences,
 		         watch_history, progress, watchlist, desktop_auth_sessions,
 		         animind_web_sessions, animind_auth_tokens, episodes, shows,
 		         animind_user_identities, animind_users restart identity cascade`); err != nil {
@@ -633,4 +637,263 @@ func TestMigrationsAreRecordedAndIdempotent(t *testing.T) {
 		}
 	}
 	fmt.Fprintf(os.Stderr, "applied migrations: %v\n", applied)
+}
+
+func TestInvitationRedemptionAndApproval(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	admin := mustUser(t, store, "invite-admin@example.com")
+	if err := store.SetAdmin(ctx, admin.ID, true); err != nil {
+		t.Fatal(err)
+	}
+
+	code := "ANM-ABCD-2345"
+	inv, err := store.CreateInvitation(ctx, sharing.HashCode(code), strPtr("friend"), admin.ID, nil, 1, true)
+	if err != nil {
+		t.Fatalf("CreateInvitation: %v", err)
+	}
+	if inv.UsedCount != 0 || !inv.AutoFriendOwner {
+		t.Fatalf("unexpected invitation row: %+v", inv)
+	}
+	// Only the digest is stored; the plaintext must never be returned in an administrative list.
+	listed, err := store.ListInvitations(ctx, 10, 0)
+	if err != nil || len(listed) != 1 || strings.Contains(fmt.Sprint(listed[0]), code) {
+		t.Fatalf("ListInvitations = %+v, err = %v", listed, err)
+	}
+
+	in := NewInvitationInput{
+		Email: "invited@example.com", EmailNormalized: "invited@example.com", Username: "invited",
+		AvatarURL: strPtr("https://avatar"), PasswordHash: "hash", FriendCode: "FR-12345678",
+		CodeHash: sharing.HashCode(code),
+	}
+	user, autoFriend, err := store.RedeemInvitationAndCreateUser(ctx, in)
+	if err != nil {
+		t.Fatalf("RedeemInvitationAndCreateUser: %v", err)
+	}
+	if user.AccountStatus != "pending" || !autoFriend {
+		t.Fatalf("new account = %+v, autoFriend = %v", user, autoFriend)
+	}
+	if _, _, err := store.RedeemInvitationAndCreateUser(ctx, in); !errors.Is(err, ErrInvitationExhausted) {
+		t.Fatalf("second redemption error = %v, want exhausted", err)
+	}
+
+	if err := store.ClaimPlatformOwner(ctx, admin.ID, admin.ID); err != nil {
+		t.Fatalf("ClaimPlatformOwner: %v", err)
+	}
+	if err := store.ClaimPlatformOwner(ctx, user.ID, admin.ID); !errors.Is(err, ErrOwnerAlreadyClaimed) {
+		t.Fatalf("second owner claim = %v, want already claimed", err)
+	}
+	approved, autoFriend, err := store.ApproveUser(ctx, user.ID, admin.ID)
+	if err != nil {
+		t.Fatalf("ApproveUser: %v", err)
+	}
+	if approved.AccountStatus != "active" || approved.ApprovedAt == nil || !autoFriend {
+		t.Fatalf("approved account = %+v, autoFriend = %v", approved, autoFriend)
+	}
+	if _, _, err := store.ApproveUser(ctx, user.ID, admin.ID); !errors.Is(err, ErrAccountNotPending) {
+		t.Fatalf("approving twice = %v, want not pending", err)
+	}
+	var friendships int
+	if err := store.pool.QueryRow(ctx, `select count(*) from friendships`).Scan(&friendships); err != nil {
+		t.Fatal(err)
+	}
+	if friendships != 1 {
+		t.Fatalf("auto friendship rows = %d, want 1", friendships)
+	}
+}
+
+func TestCollectionVisibilityAndEffectiveAccess(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	owner := mustUser(t, store, "collection-owner@example.com")
+	friend := mustUser(t, store, "collection-friend@example.com")
+	outsider := mustUser(t, store, "collection-outsider@example.com")
+	show, err := store.CreateShow(ctx, Show{Title: "Shared Show", Genres: []string{"Drama"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	collection, err := store.CreateCollection(ctx, owner.ID, "Friends shelf", nil, "friends")
+	if err != nil {
+		t.Fatalf("CreateCollection: %v", err)
+	}
+	if err := store.AddShowToCollection(ctx, owner.ID, collection.ID, show.ID); err != nil {
+		t.Fatalf("AddShowToCollection: %v", err)
+	}
+	shows, total, err := store.VisibleShows(ctx, collection.ID, 10, 0, "shared", "")
+	if err != nil || total != 1 || len(shows) != 1 {
+		t.Fatalf("VisibleShows = %+v total=%d err=%v", shows, total, err)
+	}
+
+	if _, err := store.CreateFriendRequest(ctx, friend.ID, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	requests, _, err := store.ListFriendRequests(ctx, owner.ID)
+	if err != nil || len(requests) != 1 {
+		t.Fatalf("requests = %+v err=%v", requests, err)
+	}
+	if _, err := store.RespondFriendRequest(ctx, owner.ID, requests[0].ID, "accept"); err != nil {
+		t.Fatal(err)
+	}
+
+	friendCollections, err := store.ListSharedCollections(ctx, friend.ID)
+	if err != nil || len(friendCollections) != 1 {
+		t.Fatalf("friend collections = %+v err=%v", friendCollections, err)
+	}
+	if !friendCollections[0].Access.CanStream || friendCollections[0].Access.CanDownload {
+		t.Fatalf("friends-only access = %+v", friendCollections[0].Access)
+	}
+	if outsiderCollections, err := store.ListSharedCollections(ctx, outsider.ID); err != nil || len(outsiderCollections) != 0 {
+		t.Fatalf("outsider collections = %+v err=%v", outsiderCollections, err)
+	}
+
+	facts, err := store.ShowAccessFacts(ctx, friend.ID, show.ID)
+	if err != nil || len(facts) != 1 || facts[0].Visibility != "friends" {
+		t.Fatalf("facts = %+v err=%v", facts, err)
+	}
+	if _, err := store.UpdateCollection(ctx, owner.ID, collection.ID, "Friends shelf", nil, "private"); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := store.ListSharedCollections(ctx, friend.ID); err != nil || len(after) != 0 {
+		t.Fatalf("revoked collections = %+v err=%v", after, err)
+	}
+}
+
+func TestSelectedFriendGrantRequiresFriendship(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	owner := mustUser(t, store, "grant-owner@example.com")
+	friend := mustUser(t, store, "grant-friend@example.com")
+	collection, err := store.CreateCollection(ctx, owner.ID, "Selected shelf", nil, "selected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := sharing.CollectionGrant{CanView: true, CanBrowse: true, CanStream: true}
+	if err := store.SetCollectionGrant(ctx, owner.ID, collection.ID, friend.ID, grant); err != nil {
+		t.Fatal(err)
+	}
+	// A stale grant row must not be visible until a friendship exists.
+	if collections, err := store.ListSharedCollections(ctx, friend.ID); err != nil || len(collections) != 0 {
+		t.Fatalf("stale grant exposed: %+v err=%v", collections, err)
+	}
+	if _, err := store.CreateFriendRequest(ctx, friend.ID, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	requests, _, err := store.ListFriendRequests(ctx, owner.ID)
+	if err != nil || len(requests) != 1 {
+		t.Fatal(err)
+	}
+	if _, err := store.RespondFriendRequest(ctx, owner.ID, requests[0].ID, "accept"); err != nil {
+		t.Fatal(err)
+	}
+	collections, err := store.ListSharedCollections(ctx, friend.ID)
+	if err != nil || len(collections) != 1 || !collections[0].Access.CanStream {
+		t.Fatalf("granted collection = %+v err=%v", collections, err)
+	}
+}
+
+func TestFriendshipLifecycleAndBlocking(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	a := mustUser(t, store, "friend-a@example.com")
+	b := mustUser(t, store, "friend-b@example.com")
+	if _, err := store.pool.Exec(ctx, `update animind_users set friend_code = 'FR-AAAA1111' where id = $1::uuid`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `update animind_users set friend_code = 'FR-BBBB2222' where id = $1::uuid`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	request, err := store.CreateFriendRequest(ctx, a.ID, b.ID)
+	if err != nil {
+		t.Fatalf("CreateFriendRequest: %v", err)
+	}
+	if request.Direction != "outgoing" || request.Status != "pending" {
+		t.Fatalf("request = %+v", request)
+	}
+	incoming, outgoing, err := store.ListFriendRequests(ctx, b.ID)
+	if err != nil || len(incoming) != 1 || len(outgoing) != 0 {
+		t.Fatalf("requests for b = %d incoming, %d outgoing, err = %v", len(incoming), len(outgoing), err)
+	}
+	accepted, err := store.RespondFriendRequest(ctx, b.ID, request.ID, "accept")
+	if err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	if accepted.Status != "accepted" || accepted.Direction != "incoming" {
+		t.Fatalf("accepted = %+v", accepted)
+	}
+	friends, err := store.ListFriends(ctx, a.ID)
+	if err != nil || len(friends) != 1 || friends[0].ID != b.ID {
+		t.Fatalf("friends for a = %+v, err = %v", friends, err)
+	}
+	if friends, err := store.ListFriends(ctx, b.ID); err != nil || len(friends) != 1 {
+		t.Fatalf("friends for b = %+v, err = %v", friends, err)
+	}
+	if ok, err := store.AreFriends(ctx, a.ID, b.ID); err != nil || !ok {
+		t.Fatalf("AreFriends = %v, %v", ok, err)
+	}
+
+	profile, err := store.UserByFriendCode(ctx, "fr-bbbb2222")
+	if err != nil || profile.ID != b.ID {
+		t.Fatalf("UserByFriendCode = %+v, err = %v", profile, err)
+	}
+	matches, err := store.FindUsers(ctx, a.ID, "friend-b", 10)
+	if err != nil || len(matches) != 1 || matches[0].ID != b.ID {
+		t.Fatalf("FindUsers = %+v, err = %v", matches, err)
+	}
+
+	if err := store.BlockUser(ctx, a.ID, b.ID); err != nil {
+		t.Fatalf("BlockUser: %v", err)
+	}
+	if ok, err := store.IsBlocked(ctx, b.ID, a.ID); err != nil || !ok {
+		t.Fatalf("block must be mutual: %v, %v", ok, err)
+	}
+	if friends, err := store.ListFriends(ctx, a.ID); err != nil || len(friends) != 0 {
+		t.Fatalf("blocking must remove the friendship: %+v, %v", friends, err)
+	}
+	if matches, err := store.FindUsers(ctx, a.ID, "friend-b", 10); err != nil || len(matches) != 0 {
+		t.Fatalf("blocked user must not be searchable: %+v, %v", matches, err)
+	}
+	if err := store.UnblockUser(ctx, a.ID, b.ID); err != nil {
+		t.Fatalf("UnblockUser: %v", err)
+	}
+	if ok, err := store.AreFriends(ctx, a.ID, b.ID); err != nil || ok {
+		t.Fatalf("unblocking must not restore friendship: %v, %v", ok, err)
+	}
+}
+
+func TestInvitationStateRejections(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	admin := mustUser(t, store, "invite-state-admin@example.com")
+	past := time.Now().Add(-time.Hour)
+
+	expired := "ANM-EXPIRED1"
+	if _, err := store.CreateInvitation(ctx, sharing.HashCode(expired), nil, admin.ID, &past, 2, false); err != nil {
+		t.Fatal(err)
+	}
+	in := func(code string, email, friend string) NewInvitationInput {
+		return NewInvitationInput{
+			Email: email, EmailNormalized: email, Username: strings.Split(email, "@")[0],
+			PasswordHash: "hash", FriendCode: friend, CodeHash: sharing.HashCode(code),
+		}
+	}
+	if _, _, err := store.RedeemInvitationAndCreateUser(ctx, in(expired, "expired@example.com", "FR-00000001")); !errors.Is(err, ErrInvitationExpired) {
+		t.Fatalf("expired code = %v, want ErrInvitationExpired", err)
+	}
+
+	revoked := "ANM-REVOKED1"
+	rev, err := store.CreateInvitation(ctx, sharing.HashCode(revoked), nil, admin.ID, nil, 2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RevokeInvitation(ctx, rev.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.RedeemInvitationAndCreateUser(ctx, in(revoked, "revoked@example.com", "FR-00000002")); !errors.Is(err, ErrInvitationRevoked) {
+		t.Fatalf("revoked code = %v, want ErrInvitationRevoked", err)
+	}
+	if _, _, err := store.RedeemInvitationAndCreateUser(ctx, in("ANM-NOTFOUND", "unknown@example.com", "FR-00000003")); !errors.Is(err, ErrInvitationInvalid) {
+		t.Fatalf("unknown code = %v, want ErrInvitationInvalid", err)
+	}
 }

@@ -494,7 +494,9 @@ func (c *Config) loadAuth() error {
 		GoogleClientID:     getString("GOOGLE_CLIENT_ID", ""),
 		GoogleClientSecret: getString("GOOGLE_CLIENT_SECRET", ""),
 		GoogleRedirectURL:  getString("GOOGLE_REDIRECT_URL", ""),
-		AllowSignup:        getBool("ALLOW_SIGNUP", true),
+		// Invite-only is the secure default. Operators can restore open registration explicitly
+		// for a development instance; production enrollment normally uses invitation codes.
+		AllowSignup:        getBool("ALLOW_SIGNUP", false),
 		SecureCookies:      getBool("SECURE_COOKIES", c.IsProduction),
 		CleanupEnabled:     getBool("DESKTOP_AUTH_CLEANUP_ENABLED", true),
 		CleanupCron:        getString("DESKTOP_AUTH_CLEANUP_CRON", "30 2 * * *"),

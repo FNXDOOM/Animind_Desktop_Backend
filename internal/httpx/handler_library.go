@@ -84,6 +84,28 @@ func (s *Server) handleListShows(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Before an owner is claimed the legacy public catalog remains available. Claiming the
+	// owner flips this endpoint to an authenticated, per-viewer view of shared collections.
+	if _, err := s.store.PlatformOwnerID(r.Context()); err == nil {
+		principal, err := s.optionalPrincipal(r)
+		if err != nil || principal == nil {
+			WriteError(w, http.StatusUnauthorized, "This library requires an account.")
+			return
+		}
+		allowed := make([]repository.Show, 0, len(shows))
+		for _, show := range shows {
+			access, _, err := s.effectiveShowAccess(r, principal.UserID, show.ID)
+			if err != nil {
+				s.serverError(w, "Could not check library access.", err)
+				return
+			}
+			if access.CanView {
+				allowed = append(allowed, show)
+			}
+		}
+		shows = allowed
+	}
+
 	deduped := dedupeShows(shows)
 	items := make([]showListItem, 0, len(deduped))
 	for _, show := range deduped {
@@ -186,6 +208,23 @@ func (s *Server) handleShowByID(w http.ResponseWriter, r *http.Request) {
 		}
 		s.serverError(w, "Failed to fetch the show.", err)
 		return
+	}
+
+	if _, err := s.store.PlatformOwnerID(r.Context()); err == nil {
+		principal, err := s.optionalPrincipal(r)
+		if err != nil || principal == nil {
+			WriteError(w, http.StatusUnauthorized, "This library requires an account.")
+			return
+		}
+		access, _, err := s.effectiveShowAccess(r, principal.UserID, show.ID)
+		if err != nil {
+			s.serverError(w, "Could not check library access.", err)
+			return
+		}
+		if !access.CanBrowse {
+			WriteErrorCode(w, http.StatusForbidden, "show_forbidden", "You may not browse this title.")
+			return
+		}
 	}
 
 	episodes, err := s.store.EpisodesForShow(r.Context(), show.ID)

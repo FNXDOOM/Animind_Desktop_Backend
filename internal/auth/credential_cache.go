@@ -27,6 +27,7 @@ type cachedPrincipal struct {
 	Email            string `json:"email"`
 	Username         string `json:"username"`
 	IsAdmin          bool   `json:"isAdmin"`
+	AccountStatus    string `json:"accountStatus"`
 	Kind             string `json:"kind"`
 	WebSessionRowID  string `json:"webSessionRowId,omitempty"`
 	DesktopSessionID string `json:"desktopSessionId,omitempty"`
@@ -35,7 +36,8 @@ type cachedPrincipal struct {
 func (c cachedPrincipal) principal() *Principal {
 	return &Principal{
 		UserID: c.UserID, Email: c.Email, Username: c.Username, IsAdmin: c.IsAdmin,
-		Kind: c.Kind, WebSessionRowID: c.WebSessionRowID, DesktopSessionID: c.DesktopSessionID,
+		AccountStatus: c.AccountStatus, Kind: c.Kind,
+		WebSessionRowID: c.WebSessionRowID, DesktopSessionID: c.DesktopSessionID,
 	}
 }
 
@@ -78,7 +80,8 @@ func (c *credentialCache) remember(ctx context.Context, key string, p *Principal
 	}
 	value := cachedPrincipal{
 		UserID: p.UserID, Email: p.Email, Username: p.Username, IsAdmin: p.IsAdmin,
-		Kind: p.Kind, WebSessionRowID: p.WebSessionRowID, DesktopSessionID: p.DesktopSessionID,
+		AccountStatus: p.AccountStatus, Kind: p.Kind,
+		WebSessionRowID: p.WebSessionRowID, DesktopSessionID: p.DesktopSessionID,
 	}
 	if err := cache.SetJSON(ctx, c.store, key, value, ttl, cache.UserGroup(p.UserID)); err != nil {
 		c.logger.Warn("auth: credential cache write failed", slog.String("error", err.Error()))

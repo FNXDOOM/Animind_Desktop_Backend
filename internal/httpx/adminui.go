@@ -39,7 +39,7 @@ const (
 var adminTemplates = map[string]*template.Template{}
 
 func init() {
-	for _, page := range []string{"dashboard", "users", "user", "library", "confirm"} {
+	for _, page := range []string{"dashboard", "users", "user", "library", "invitations", "confirm"} {
 		adminTemplates[page] = template.Must(template.New(page).Funcs(adminTemplateFuncs()).ParseFS(
 			adminAssets, "adminui/templates/layout.html", "adminui/templates/"+page+".html"))
 	}
@@ -143,6 +143,7 @@ type adminDashboard struct {
 	Env            string
 	PublicURL      string
 	Uptime         string
+	OwnerClaimed   bool
 }
 
 type adminUsersPage struct {
@@ -164,6 +165,13 @@ type adminUserPage struct {
 	IsSelf         bool
 	WebSessions    []repository.WebSession
 	DesktopDevices []repository.DesktopSessionDevice
+}
+
+type adminInvitationsPage struct {
+	adminChrome
+	Invitations []repository.Invitation
+	// CreatedCode is shown once, immediately after creation. The plaintext is never stored.
+	CreatedCode string
 }
 
 type adminLibraryPage struct {
@@ -388,6 +396,10 @@ func adminFlash(r *http.Request) (notice, failure string) {
 		"show_deleted":    "Show deleted.",
 		"scan_started":    "Library scan started. This page refreshes while it runs.",
 		"cache_cleaned":   "Audio cache cleanup finished.",
+		"invitation_created": "Invitation created. Copy the code now; it will not be shown again.",
+		"invitation_revoked": "Invitation revoked.",
+		"user_approved":      "Account approved.",
+		"owner_claimed":      "Platform owner claimed.",
 		"signed_out":      "Signed out.",
 	}
 	failures := map[string]string{
@@ -567,9 +579,16 @@ func (s *Server) handleAdminUIDashboard(w http.ResponseWriter, r *http.Request) 
 		peers, rooms = s.hub.PeerCount(), s.hub.RoomCount()
 	}
 
+	ownerClaimed := true
+	if _, err := s.store.PlatformOwnerID(ctx); err != nil && !errors.Is(err, repository.ErrNotFound) {
+		s.logger.Warn("could not check platform owner", slog.String("error", err.Error()))
+	} else if errors.Is(err, repository.ErrNotFound) {
+		ownerClaimed = false
+	}
+
 	chrome := s.chrome(w, r, "Overview", "Accounts, sessions and library at a glance.", "dashboard")
 	s.renderAdmin(w, r, http.StatusOK, "dashboard", adminDashboard{
-		adminChrome: chrome,
+		adminChrome: chrome, OwnerClaimed: ownerClaimed,
 		Stats:       stats, WebSessions: web, DesktopDevices: desktop,
 		Shows: shows, Episodes: episodes, ActiveParties: parties,
 		Peers: peers, Rooms: rooms, Scan: scan, RecentUsers: recent,

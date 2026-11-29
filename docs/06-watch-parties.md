@@ -31,7 +31,7 @@ differ.
 
 ## Room codes
 
-Five characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` — 32 symbols, excluding `I`, `O`, `0`, `1`
+Seven characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` — 32 symbols, excluding `I`, `O`, `0`, `1`
 because users mistype them. Drawn from a CSPRNG, re-drawn on collision with a live room, uppercased
 on entry. `GET /api/syncplay/rooms/{code}` lets a client check a code before asking the user to
 open the matching episode.

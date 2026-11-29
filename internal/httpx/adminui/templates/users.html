@@ -14,6 +14,7 @@
       <thead>
         <tr>
           <th>Account</th>
+          <th>Status</th>
           <th>Access</th>
           <th>App / browser</th>
           <th>Desktop</th>
@@ -31,6 +32,12 @@
             </div>
           </td>
           <td>
+            {{if eq .AccountStatus "pending"}}<span class="badge badge-warning">Pending</span>
+            {{else if eq .AccountStatus "suspended"}}<span class="badge badge-muted">Suspended</span>
+            {{else if eq .AccountStatus "removed"}}<span class="badge badge-muted">Removed</span>
+            {{else}}<span class="badge badge-accent">Active</span>{{end}}
+          </td>
+          <td>
             {{if .IsAdmin}}<span class="badge badge-accent">Admin</span>{{end}}
             {{if .CanDownload}}<span class="badge">Downloads</span>{{end}}
             {{if and (not .IsAdmin) (not .CanDownload)}}<span class="muted">Standard</span>{{end}}
@@ -38,10 +45,19 @@
           <td><span class="count">{{.WebSessions}}</span></td>
           <td><span class="count">{{.DesktopDevices}}</span></td>
           <td class="muted">{{fmtTime .CreatedAt}}</td>
-          <td class="row-end"><a class="btn btn-sm" href="/admin/users/{{.ID}}">Manage</a></td>
+          <td class="row-end">
+            {{if eq .AccountStatus "pending"}}
+            <form method="post" action="/admin/users/{{.ID}}/approve">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <button class="btn btn-sm btn-primary" type="submit">Approve</button>
+            </form>
+            {{else}}
+            <a class="btn btn-sm" href="/admin/users/{{.ID}}">Manage</a>
+            {{end}}
+          </td>
         </tr>
         {{else}}
-        <tr><td colspan="6" class="empty">No accounts match “{{.Search}}”.</td></tr>
+        <tr><td colspan="7" class="empty">No accounts match “{{.Search}}”.</td></tr>
         {{end}}
       </tbody>
     </table>

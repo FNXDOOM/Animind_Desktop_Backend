@@ -257,6 +257,42 @@ func (s *Server) Router() chi.Router {
 			me.With(s.rate(s.limiter.UserData)).Put("/history", s.handlePutHistory)
 			me.With(s.rate(s.limiter.UserData)).Get("/preferences", s.handleGetPreferences)
 			me.With(s.rate(s.limiter.UserData)).Put("/preferences", s.handlePutPreferences)
+
+			// Friendship and notifications. All relationships are keyed by the caller's session.
+			me.With(s.rate(s.limiter.UserData)).Get("/friends/code", s.handleFriendCode)
+			me.With(s.rate(s.limiter.UserData)).Get("/friends/search", s.handleSearchUsers)
+			me.With(s.rate(s.limiter.Account)).Post("/friends/requests", s.handleSendFriendRequest)
+			me.With(s.rate(s.limiter.UserData)).Get("/friends/requests", s.handleListFriendRequests)
+			me.With(s.rate(s.limiter.Account)).Post("/friends/requests/{id}/{action}", s.handleRespondFriendRequest)
+			me.With(s.rate(s.limiter.UserData)).Get("/friends", s.handleListFriends)
+			me.With(s.rate(s.limiter.Account)).Delete("/friends/{id}", s.handleRemoveFriend)
+			me.With(s.rate(s.limiter.Account)).Post("/blocks/{id}", s.handleBlockUser)
+			me.With(s.rate(s.limiter.Account)).Delete("/blocks/{id}", s.handleUnblockUser)
+			me.With(s.rate(s.limiter.UserData)).Get("/notifications", s.handleListNotifications)
+			me.With(s.rate(s.limiter.Account)).Post("/notifications/{id}/read", s.handleReadNotification)
+
+			// Library ownership and selected-friend grants. The owner's collections are private
+			// until a visibility is explicitly changed.
+			me.With(s.rate(s.limiter.UserData)).Get("/collections", s.handleListOwnCollections)
+			me.With(s.rate(s.limiter.Account)).Post("/collections", s.handleCreateCollection)
+			me.With(s.rate(s.limiter.Account)).Patch("/collections/{id}", s.handleUpdateCollection)
+			me.With(s.rate(s.limiter.Account)).Delete("/collections/{id}", s.handleDeleteCollection)
+			me.With(s.rate(s.limiter.Account)).Post("/collections/{id}/shows", s.handleAddCollectionShow)
+			me.With(s.rate(s.limiter.Account)).Delete("/collections/{id}/shows/{showID}", s.handleRemoveCollectionShow)
+			me.With(s.rate(s.limiter.UserData)).Get("/collections/{id}/grants", s.handleListCollectionGrants)
+			me.With(s.rate(s.limiter.Account)).Put("/collections/{id}/grants/{userID}", s.handleSetCollectionGrant)
+			me.With(s.rate(s.limiter.UserData)).Get("/profile-shares", s.handleListProfileShares)
+			me.With(s.rate(s.limiter.Account)).Put("/profile-shares/{userID}", s.handleSetProfileShare)
+			me.With(s.rate(s.limiter.Account)).Delete("/profile-shares/{userID}", s.handleDeleteProfileShare)
+		})
+
+		// Libraries shared with the signed-in viewer. These are separate from /api/shows so a
+		// client cannot fall back to the legacy catalog when access is revoked.
+		api.Route("/shared", func(shared chi.Router) {
+			shared.Use(s.RequireAuth)
+			shared.With(s.rate(s.limiter.UserData)).Get("/collections", s.handleListSharedCollections)
+			shared.With(s.rate(s.limiter.UserData)).Get("/collections/{id}/shows", s.handleSharedCollectionShows)
+			shared.With(s.rate(s.limiter.UserData)).Get("/shows/{id}", s.handleSharedShowDetail)
 		})
 
 		// Watch party lookup over HTTP, so a client can validate a code before asking the
@@ -279,6 +315,12 @@ func (s *Server) Router() chi.Router {
 			admin.Use(s.RequireAuth, s.RequireAdmin, MaxBody(maxJSONBody))
 			admin.With(s.rate(s.limiter.Admin)).Get("/users", s.handleAdminUsers)
 			admin.With(s.rate(s.limiter.Admin)).Patch("/users/{id}", s.handleAdminSetUserAdmin)
+			admin.With(s.rate(s.limiter.Admin)).Post("/users/{id}/approve", s.handleAdminApproveUser)
+			admin.With(s.rate(s.limiter.Admin)).Post("/users/{id}/status/{status}", s.handleAdminSetUserStatus)
+			admin.With(s.rate(s.limiter.Admin)).Post("/owner", s.handleAdminClaimOwner)
+			admin.With(s.rate(s.limiter.Admin)).Get("/invitations", s.handleAdminListInvitations)
+			admin.With(s.rate(s.limiter.Admin)).Post("/invitations", s.handleAdminCreateInvitation)
+			admin.With(s.rate(s.limiter.Admin)).Post("/invitations/{id}/revoke", s.handleAdminRevokeInvitation)
 			admin.With(s.rate(s.limiter.Admin)).Delete("/shows/{id}", s.handleAdminDeleteShow)
 			admin.With(s.rate(s.limiter.Admin)).Post("/scan", s.handleAdminScan)
 			admin.With(s.rate(s.limiter.Admin)).Get("/metrics", s.handleAdminMetrics)
@@ -320,6 +362,11 @@ func (s *Server) Router() chi.Router {
 			page.Post("/users/{id}/sessions/revoke-all", s.handleAdminRevokeAllSessions)
 			page.Get("/users/{id}/delete", s.handleAdminConfirmDeleteUser)
 			page.Post("/users/{id}/delete", s.handleAdminDeleteUser)
+			page.Get("/invitations", s.handleAdminUIInvitations)
+			page.Post("/invitations", s.handleAdminUICreateInvitation)
+			page.Post("/invitations/{id}/revoke", s.handleAdminUIRevokeInvitation)
+			page.Post("/users/{id}/approve", s.handleAdminUIApproveUser)
+			page.Post("/owner", s.handleAdminUIClaimOwner)
 			page.Get("/library", s.handleAdminUILibrary)
 			page.Post("/library/scan", s.handleAdminUIScan)
 			page.Post("/library/cleanup", s.handleAdminUICleanup)

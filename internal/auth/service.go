@@ -14,6 +14,7 @@ import (
 	"animind-backend-go/internal/cache"
 	"animind-backend-go/internal/config"
 	"animind-backend-go/internal/repository"
+	"animind-backend-go/internal/sharing"
 )
 
 // Service is the whole authentication surface: accounts, credentials and sessions.
@@ -89,6 +90,9 @@ type Principal struct {
 	Email    string `json:"-"`
 	Username string `json:"-"`
 	IsAdmin  bool   `json:"-"`
+	// AccountStatus is mirrored into cached credentials so a suspended account cannot keep
+	// using a token resolved before the status write.
+	AccountStatus string `json:"-"`
 	// Kind is how the caller proved identity: "web" or "desktop".
 	Kind string `json:"-"`
 	// WebSessionRowID identifies the web session row, used for logout and sliding expiry.
@@ -124,6 +128,7 @@ var (
 	ErrAccountLocked      = errors.New("too many failed attempts, try again later")
 	ErrEmailTaken         = errors.New("an account with that email already exists")
 	ErrSignupDisabled     = errors.New("account creation is disabled on this server")
+	ErrAccountNotActive   = errors.New("this account is not active")
 	ErrNotAuthenticated   = errors.New("authentication required")
 	ErrPasswordIncorrect  = errors.New("current password is incorrect")
 	ErrPasswordNotSet     = errors.New("this account signs in with Google")
@@ -178,6 +183,53 @@ func (s *Service) SignUp(ctx context.Context, rawEmail, password, rawUsername st
 	}
 	s.logger.Info("account created", slog.String("user_id", user.ID), slog.String("method", "password"))
 	return s.SignInUser(ctx, user.ID, "web", false)
+}
+
+// SignUpWithInvitation creates a pending account in exchange for a valid invitation code. It
+// deliberately returns no session: the administrator must approve the account first, and the
+// client shows the pending state instead of a misleading signed-in screen.
+func (s *Service) SignUpWithInvitation(ctx context.Context, rawEmail, password, rawUsername, invitationCode string) (*repository.User, bool, error) {
+	email := NormalizeEmail(rawEmail)
+	if err := ValidateEmail(email); err != nil {
+		return nil, false, err
+	}
+	if err := ValidatePasswordStrength(password); err != nil {
+		return nil, false, err
+	}
+	username := strings.TrimSpace(rawUsername)
+	if username == "" {
+		username = UsernameFromEmail(email)
+	}
+	if err := ValidateUsername(username); err != nil {
+		return nil, false, err
+	}
+
+	avatar := DefaultAvatar(username)
+	hash, err := HashPassword(password, s.argon2Params())
+	if err != nil {
+		return nil, false, err
+	}
+	codeHash := sharing.HashCode(invitationCode)
+
+	for attempt := 0; attempt < 5; attempt++ {
+		friendCode, err := sharing.NewFriendCode()
+		if err != nil {
+			return nil, false, err
+		}
+		user, autoFriend, err := s.store.RedeemInvitationAndCreateUser(ctx, repository.NewInvitationInput{
+			Email: email, EmailNormalized: email, Username: username,
+			AvatarURL: &avatar, PasswordHash: hash, FriendCode: friendCode, CodeHash: codeHash,
+		})
+		if errors.Is(err, repository.ErrFriendCodeCollision) {
+			continue
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		s.logger.Info("invited account registered, awaiting approval", slog.String("user_id", user.ID))
+		return user, autoFriend, nil
+	}
+	return nil, false, repository.ErrFriendCodeCollision
 }
 
 // Login verifies a password and starts a web session. An unknown email still pays for an
@@ -285,6 +337,9 @@ func (s *Service) SignInUser(ctx context.Context, userID, deviceName string, rem
 	if err != nil {
 		return nil, err
 	}
+	if user.AccountStatus != "active" {
+		return nil, ErrAccountNotActive
+	}
 
 	token, err := NewWebSessionToken()
 	if err != nil {
@@ -312,14 +367,23 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 		return nil, ErrNotAuthenticated
 	}
 
+	var principal *Principal
+	var err error
 	switch Kind(token) {
 	case TokenDesktopAccess:
-		return s.authenticateDesktop(ctx, token)
+		principal, err = s.authenticateDesktop(ctx, token)
 	case TokenWebSession:
-		return s.authenticateWeb(ctx, token)
+		principal, err = s.authenticateWeb(ctx, token)
 	default:
 		return nil, ErrTokenInvalid
 	}
+	if err != nil {
+		return nil, err
+	}
+	if principal.AccountStatus != "active" {
+		return nil, ErrAccountNotActive
+	}
+	return principal, nil
 }
 
 func (s *Service) authenticateDesktop(ctx context.Context, token string) (*Principal, error) {
@@ -353,7 +417,7 @@ func (s *Service) authenticateDesktop(ctx context.Context, token string) (*Princ
 	}
 	principal := &Principal{
 		UserID: user.ID, Email: user.Email, Username: user.Username, IsAdmin: user.IsAdmin,
-		Kind: "desktop", DesktopSessionID: session.SessionID,
+		AccountStatus: user.AccountStatus, Kind: "desktop", DesktopSessionID: session.SessionID,
 	}
 	s.rememberCredential(ctx, key, principal, session.AccessTokenExpires)
 	return principal, nil
@@ -389,7 +453,7 @@ func (s *Service) authenticateWeb(ctx context.Context, token string) (*Principal
 	}
 	principal := &Principal{
 		UserID: user.ID, Email: user.Email, Username: user.Username, IsAdmin: user.IsAdmin,
-		Kind: "web", WebSessionRowID: session.ID,
+		AccountStatus: user.AccountStatus, Kind: "web", WebSessionRowID: session.ID,
 	}
 	// The row's own expiry, not the touch interval, is what bounds how long this entry may
 	// speak for the session.
@@ -920,6 +984,11 @@ func (s *Service) SignInWithGoogle(ctx context.Context, profile *GoogleProfile) 
 			}
 			user = existing
 		} else if errors.Is(lookupErr, repository.ErrNotFound) {
+			// A verified Google identity is not an invitation. When public registration is off,
+			// the only supported enrollment path is SignUpWithInvitation.
+			if !s.cfg.Auth.AllowSignup {
+				return nil, ErrSignupDisabled
+			}
 			username := strings.TrimSpace(profile.Name)
 			if usernameErr := ValidateUsername(username); usernameErr != nil {
 				username = UsernameFromEmail(email)

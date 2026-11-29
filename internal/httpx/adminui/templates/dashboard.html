@@ -1,4 +1,15 @@
 {{define "content"}}
+{{if not .OwnerClaimed}}
+<section class="card">
+  <div class="card-head"><h2>Claim platform ownership</h2></div>
+  <p class="muted">Claiming ownership makes the hosted catalog private and creates your private Hosted Library collection. This can be done only once.</p>
+  <form method="post" action="/admin/owner">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button class="btn btn-primary" type="submit">Claim this account as owner</button>
+  </form>
+</section>
+{{end}}
+
 <section class="stat-grid" aria-label="Summary">
   <article class="stat">
     <span class="stat-label">Accounts</span>

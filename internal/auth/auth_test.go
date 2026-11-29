@@ -366,6 +366,24 @@ func TestStreamTicketBindsEpisodeClientModeAndTrack(t *testing.T) {
 	}
 }
 
+func TestViewerStreamTicketCannotBeReplayedByAnotherViewer(t *testing.T) {
+	signer, _ := NewSigner("0123456789012345678901234567890123456789")
+	ticket, err := signer.IssueViewerStreamTicket("episode-1", "viewer-a", "session-a", nil,
+		ClientNative, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := signer.VerifyViewerStreamTicket(ticket, "episode-1", "viewer-a", "session-a"); err != nil {
+		t.Fatalf("owner verification: %v", err)
+	}
+	if _, err := signer.VerifyViewerStreamTicket(ticket, "episode-1", "viewer-b", "session-b"); err != ErrTicketMalformed {
+		t.Fatalf("another viewer used the ticket: %v", err)
+	}
+	if _, err := signer.VerifyViewerStreamTicket(ticket, "episode-1", "viewer-a", "session-b"); err != ErrTicketMalformed {
+		t.Fatalf("another device used the ticket: %v", err)
+	}
+}
+
 func TestTokenKindRouting(t *testing.T) {
 	cases := map[string]TokenKind{
 		"adk_something.sig": TokenDesktopAccess,

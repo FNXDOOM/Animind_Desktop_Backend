@@ -190,6 +190,11 @@ type StreamTicketPayload struct {
 	At *int `json:"at,omitempty"`
 	// CM is the client mode: "n" for the native player, "b" for a browser.
 	CM string `json:"cm"`
+	// UID binds a ticket to the viewer who requested it. Older unbound tickets keep an empty
+	// value so an in-flight upgrade does not break an active player; new tickets always carry it.
+	UID string `json:"uid,omitempty"`
+	// SID binds a ticket to one authenticated device session.
+	SID string `json:"sid,omitempty"`
 	// Exp is the expiry as epoch milliseconds.
 	Exp int64 `json:"exp"`
 }
@@ -203,10 +208,17 @@ const (
 // IssueStreamTicket creates a ticket granting stream access to one episode for a bounded time,
 // so the long-lived access token never lands in a media player's request log.
 func (s *Signer) IssueStreamTicket(episodeID string, audioTrackIndex *int, clientMode string, expiresAt time.Time) (string, error) {
+	return s.IssueViewerStreamTicket(episodeID, "", "", audioTrackIndex, clientMode, expiresAt)
+}
+
+// IssueViewerStreamTicket binds a playback credential to the requesting account and device.
+func (s *Signer) IssueViewerStreamTicket(episodeID, viewerID, sessionID string, audioTrackIndex *int, clientMode string, expiresAt time.Time) (string, error) {
 	payload := StreamTicketPayload{
 		EpisodeID: episodeID,
 		At:        audioTrackIndex,
 		CM:        clientMode,
+		UID:       viewerID,
+		SID:       sessionID,
 		Exp:       expiresAt.UnixMilli(),
 	}
 	raw, err := json.Marshal(payload)
@@ -243,6 +255,23 @@ func (s *Signer) VerifyStreamTicket(ticket, episodeID string) (*StreamTicketPayl
 		return nil, ErrTicketExpired
 	}
 	return &payload, nil
+}
+
+// VerifyViewerStreamTicket validates the signature and requires a bound ticket to match the
+// viewer and device that present it. An older unbound ticket is allowed only while the viewer
+// still passes the collection policy, checked by the caller.
+func (s *Signer) VerifyViewerStreamTicket(ticket, episodeID, viewerID, sessionID string) (*StreamTicketPayload, error) {
+	payload, err := s.VerifyStreamTicket(ticket, episodeID)
+	if err != nil {
+		return nil, err
+	}
+	if payload.UID != "" && payload.UID != viewerID {
+		return nil, ErrTicketMalformed
+	}
+	if payload.SID != "" && sessionID != "" && payload.SID != sessionID {
+		return nil, ErrTicketMalformed
+	}
+	return payload, nil
 }
 
 func (s *Signer) sign(payload string) string {

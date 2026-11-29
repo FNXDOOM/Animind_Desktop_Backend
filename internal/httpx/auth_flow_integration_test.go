@@ -48,6 +48,8 @@ func sharedHarness(t *testing.T) (*Server, *repository.Store, *auth.Service) {
 		t.Setenv("STORAGE_MODE", "local")
 		t.Setenv("LOCAL_STORAGE_PATH", t.TempDir())
 		t.Setenv("FRONTEND_URL", "https://fnxdoom.in,http://localhost:5173")
+		// These flows test profile and session behavior with directly-created accounts.
+		t.Setenv("ALLOW_SIGNUP", "true")
 
 		cfg, err := config.Load()
 		if err != nil {

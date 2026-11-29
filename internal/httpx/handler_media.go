@@ -41,6 +41,21 @@ func (s *Server) handleStreamTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	principal := PrincipalFromContext(r.Context())
+	if principal == nil {
+		WriteError(w, http.StatusUnauthorized, "Missing or invalid authorization token.")
+		return
+	}
+	access, _, err := s.effectiveShowAccess(r, principal.UserID, episode.ShowID)
+	if err != nil {
+		s.serverError(w, "Could not check playback permission.", err)
+		return
+	}
+	if !access.CanStream {
+		WriteErrorCode(w, http.StatusForbidden, "stream_forbidden", "You may not stream this episode.")
+		return
+	}
+
 	clientType := ClientHint(r)
 	native := clientType == "native"
 
@@ -59,7 +74,12 @@ func (s *Server) handleStreamTicket(w http.ResponseWriter, r *http.Request) {
 	if native {
 		clientMode = auth.ClientNative
 	}
-	ticket, err := s.signer.IssueStreamTicket(episode.ID, audioTrack, clientMode, time.Now().Add(s.cfg.Storage.TicketTTL))
+	sessionID := principal.DesktopSessionID
+	if sessionID == "" {
+		sessionID = principal.WebSessionRowID
+	}
+	ticket, err := s.signer.IssueViewerStreamTicket(episode.ID, principal.UserID, sessionID,
+		audioTrack, clientMode, time.Now().Add(s.cfg.Storage.TicketTTL))
 	if err != nil {
 		s.serverError(w, "Could not sign the playback ticket.", err)
 		return
@@ -91,37 +111,96 @@ func (s *Server) hlsRequiredFor(episode *repository.Episode) bool {
 	return s.cfg.IsLocal() && !media.BrowserCanProgressivePlay(episode.FilePath)
 }
 
-// authorizeStream decides whether a byte request may proceed, returning a ticket's client mode.
-func (s *Server) authorizeStream(w http.ResponseWriter, r *http.Request, episodeID string) (bool, *auth.StreamTicketPayload) {
+// authorizeStream decides whether a byte request may proceed. A ticket proves the request came
+// from a signed playback URL, but current collection access is rechecked on every byte request
+// so a revocation cannot be bypassed by replaying an unexpired ticket.
+func (s *Server) authorizeStream(w http.ResponseWriter, r *http.Request, episode *repository.Episode) (bool, *auth.StreamTicketPayload) {
+	principal, authErr := s.optionalPrincipal(r)
 	ticketValue := r.URL.Query().Get("st")
 	if ticketValue != "" {
-		payload, err := s.signer.VerifyStreamTicket(ticketValue, episodeID)
-		if err == nil {
-			return true, payload
-		}
-		if s.credential(r) == "" {
+		payload, err := s.signer.VerifyStreamTicket(ticketValue, episode.ID)
+		if err != nil {
 			WriteError(w, http.StatusUnauthorized, "Playback ticket is invalid or has expired.")
 			return false, nil
 		}
+		// Media elements cannot attach an Authorization header. A bound ticket therefore
+		// resolves its viewer and session from the signed claims and the database, not from
+		// the byte request, so revocation still wins without breaking playback.
+		if payload.UID != "" {
+			if principal != nil && principal.UserID != payload.UID {
+				WriteError(w, http.StatusUnauthorized, "Playback ticket is invalid or has expired.")
+				return false, nil
+			}
+			principal, err = s.principalForTicket(r.Context(), payload)
+			if err != nil || principal == nil {
+				WriteError(w, http.StatusUnauthorized, "Playback ticket is invalid or has expired.")
+				return false, nil
+			}
+		} else if _, err := s.store.PlatformOwnerID(r.Context()); err == nil && principal == nil {
+			// An unbound ticket from an older client cannot be authorized after privacy is on.
+			WriteError(w, http.StatusUnauthorized, "Playback ticket is invalid or has expired.")
+			return false, nil
+		}
+		if principal != nil {
+			access, _, err := s.effectiveShowAccess(r, principal.UserID, episode.ShowID)
+			if err != nil {
+				s.serverError(w, "Could not check playback permission.", err)
+				return false, nil
+			}
+			if !access.CanStream {
+				WriteErrorCode(w, http.StatusForbidden, "stream_forbidden", "You may no longer stream this episode.")
+				return false, nil
+			}
+		}
+		return true, payload
 	}
 
-	principal, err := s.auth.Authenticate(auth.WithClient(r.Context(), auth.Client{
-		UserAgent: r.UserAgent(), IPAddress: ClientIP(r, s.cfg.TrustProxy),
-	}), s.credential(r))
-	if err != nil || principal == nil {
+	if authErr != nil || principal == nil {
 		WriteError(w, http.StatusUnauthorized, "Missing or invalid authorization token.")
+		return false, nil
+	}
+	access, _, err := s.effectiveShowAccess(r, principal.UserID, episode.ShowID)
+	if err != nil {
+		s.serverError(w, "Could not check playback permission.", err)
+		return false, nil
+	}
+	if !access.CanStream {
+		WriteErrorCode(w, http.StatusForbidden, "stream_forbidden", "You may not stream this episode.")
 		return false, nil
 	}
 	return true, nil
 }
 
+// principalForTicket resolves a signed ticket's viewer and device from persistent state. The
+// ticket proves which identity minted it; the rows prove that identity and session still exist.
+func (s *Server) principalForTicket(ctx context.Context, payload *auth.StreamTicketPayload) (*auth.Principal, error) {
+	user, err := s.store.UserByID(ctx, payload.UID)
+	if err != nil {
+		return nil, err
+	}
+	if user.AccountStatus != "active" {
+		return nil, auth.ErrAccountNotActive
+	}
+	principal := &auth.Principal{
+		UserID: user.ID, Email: user.Email, Username: user.Username,
+		IsAdmin: user.IsAdmin, AccountStatus: user.AccountStatus,
+	}
+	if payload.SID != "" {
+		if _, err := s.store.ActiveDesktopSessionBySessionID(ctx, user.ID, payload.SID); err == nil {
+			principal.Kind = "desktop"
+			principal.DesktopSessionID = payload.SID
+		} else if _, err := s.store.ActiveWebSessionByID(ctx, user.ID, payload.SID); err == nil {
+			principal.Kind = "web"
+			principal.WebSessionRowID = payload.SID
+		} else {
+			return nil, auth.ErrTokenInvalid
+		}
+	}
+	return principal, nil
+}
+
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	episodeID := Param(r, "id")
-	authorized, ticket := s.authorizeStream(w, r, episodeID)
-	if !authorized {
-		return
-	}
-
 	episode, err := s.store.EpisodeByID(r.Context(), episodeID)
 	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
@@ -129,6 +208,11 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.serverError(w, "Could not load the episode.", err)
+		return
+	}
+
+	authorized, ticket := s.authorizeStream(w, r, episode)
+	if !authorized {
 		return
 	}
 
@@ -312,6 +396,18 @@ func (s *Server) loadEpisodeForRead(w http.ResponseWriter, r *http.Request) (*re
 		s.serverError(w, "Could not load the episode.", err)
 		return nil, false
 	}
+	principal := PrincipalFromContext(r.Context())
+	if principal != nil {
+		access, _, err := s.effectiveShowAccess(r, principal.UserID, episode.ShowID)
+		if err != nil {
+			s.serverError(w, "Could not check playback permission.", err)
+			return nil, false
+		}
+		if !access.CanStream {
+			WriteErrorCode(w, http.StatusForbidden, "stream_forbidden", "You may not access this episode.")
+			return nil, false
+		}
+	}
 	return episode, true
 }
 
@@ -368,13 +464,22 @@ func (s *Server) handleCreateHLSSession(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.HLS.ReadyTimeout+30*time.Second)
-	defer cancel()
-
 	principal, ok := s.requirePrincipal(w, r)
 	if !ok {
 		return
 	}
+	access, _, err := s.effectiveShowAccess(r, principal.UserID, episode.ShowID)
+	if err != nil {
+		s.serverError(w, "Could not check playback permission.", err)
+		return
+	}
+	if !access.CanStream {
+		WriteErrorCode(w, http.StatusForbidden, "stream_forbidden", "You may not stream this episode.")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.HLS.ReadyTimeout+30*time.Second)
+	defer cancel()
 	sessionID, playlistURL, err := s.hls.Create(ctx, sourcePath, episode.ID, trackIndex, startTime, principal.UserID)
 	if err != nil {
 		switch {

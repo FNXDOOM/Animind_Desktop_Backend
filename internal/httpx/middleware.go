@@ -3,6 +3,7 @@ package httpx
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -55,6 +56,10 @@ func (s *Server) RequireAuth(next http.Handler) http.Handler {
 		})
 		principal, err := s.auth.Authenticate(ctx, token)
 		if err != nil {
+			if errors.Is(err, auth.ErrAccountNotActive) {
+				WriteErrorCode(w, http.StatusForbidden, "account_not_active", "This account is not active.")
+				return
+			}
 			WriteError(w, http.StatusUnauthorized, "Invalid or expired token.")
 			return
 		}

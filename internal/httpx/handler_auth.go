@@ -27,9 +27,18 @@ type sessionResponse struct {
 
 // signupRequest is the POST /api/auth/signup body.
 type signupRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
-	Username string `json:"username"`
+	Email           string `json:"email"`
+	Password        string `json:"password"`
+	Username        string `json:"username"`
+	InvitationCode  string `json:"invitation_code,omitempty"`
+}
+
+// registrationResponse is returned instead of a session when a code-created account is waiting
+// for administrator approval. There is deliberately no access_token in this shape.
+type registrationResponse struct {
+	Status  string                 `json:"status"`
+	User    *repository.PublicUser `json:"user,omitempty"`
+	Message string                 `json:"message,omitempty"`
 }
 
 // loginRequest is the POST /api/auth/login body.
@@ -43,6 +52,19 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 	var req signupRequest
 	if err := DecodeJSON(r, &req); err != nil {
 		WriteError(w, http.StatusBadRequest, "Email, password and username are required.")
+		return
+	}
+
+	if strings.TrimSpace(req.InvitationCode) != "" {
+		user, _, err := s.auth.SignUpWithInvitation(s.withClient(r), req.Email, req.Password, req.Username, req.InvitationCode)
+		if err != nil {
+			s.writeAuthError(w, err, "Registration failed.")
+			return
+		}
+		WriteJSON(w, http.StatusCreated, registrationResponse{
+			Status: user.AccountStatus, User: user.Public(),
+			Message: "Account created. An administrator must approve it before you can sign in.",
+		})
 		return
 	}
 
@@ -580,12 +602,23 @@ func (s *Server) writeAuthError(w http.ResponseWriter, err error, fallback strin
 		WriteError(w, http.StatusUnauthorized, err.Error())
 	case errors.Is(err, auth.ErrAccountLocked):
 		WriteError(w, http.StatusLocked, err.Error())
-	case errors.Is(err, auth.ErrEmailTaken):
+	case errors.Is(err, auth.ErrEmailTaken),
+		errors.Is(err, repository.ErrInvitationEmailTaken),
+		errors.Is(err, repository.ErrAccountNotPending),
+		errors.Is(err, repository.ErrOwnerAlreadyClaimed):
 		WriteError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, auth.ErrAccountLinkRequired):
 		WriteError(w, http.StatusConflict, err.Error())
-	case errors.Is(err, auth.ErrSignupDisabled):
-		WriteError(w, http.StatusForbidden, err.Error())
+	case errors.Is(err, auth.ErrSignupDisabled), errors.Is(err, auth.ErrAccountNotActive):
+		WriteErrorCode(w, http.StatusForbidden, "account_not_active", err.Error())
+	case errors.Is(err, repository.ErrInvitationExpired):
+		WriteErrorCode(w, http.StatusGone, "invitation_expired", "This invitation has expired.")
+	case errors.Is(err, repository.ErrInvitationRevoked):
+		WriteErrorCode(w, http.StatusGone, "invitation_revoked", "This invitation has been revoked.")
+	case errors.Is(err, repository.ErrInvitationExhausted):
+		WriteErrorCode(w, http.StatusGone, "invitation_exhausted", "This invitation has no uses left.")
+	case errors.Is(err, repository.ErrInvitationInvalid):
+		WriteErrorCode(w, http.StatusBadRequest, "invitation_invalid", "That invitation code is not valid.")
 	case errors.Is(err, auth.ErrWeakPassword),
 		errors.Is(err, auth.ErrInvalidEmail),
 		errors.Is(err, auth.ErrInvalidUsername),

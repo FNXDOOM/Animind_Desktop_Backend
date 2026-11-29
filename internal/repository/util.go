@@ -5,6 +5,7 @@ import (
 	"regexp"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // pgxErrNoRows lets domain files translate a missing row without importing the driver.
@@ -43,3 +44,10 @@ func uniqueViolation(err error) bool {
 
 // IsUniqueViolation exposes uniqueViolation for callers that branch on it.
 func IsUniqueViolation(err error) bool { return uniqueViolation(err) }
+
+// HasConstraint reports whether a failed write hit a specific database constraint. Callers use
+// it to distinguish a duplicate friend code from a duplicate email after a unique violation.
+func HasConstraint(err error, name string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.ConstraintName == name
+}

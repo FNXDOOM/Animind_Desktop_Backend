@@ -60,6 +60,9 @@ func TestLoadDefaults(t *testing.T) {
 	if !cfg.Auth.CleanupEnabled {
 		t.Error("session cleanup is on by default; a server that never prunes credentials accumulates them")
 	}
+	if cfg.Auth.AllowSignup {
+		t.Error("public registration must be off by default; invitations are the enrollment path")
+	}
 }
 
 func TestLoadRejectsMissingAndWeakSecrets(t *testing.T) {

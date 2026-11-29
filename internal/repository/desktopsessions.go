@@ -52,6 +52,15 @@ func (s *Store) DesktopSessionByAccessHash(ctx context.Context, hash string) (*D
 		where access_token_hash = $1 and revoked_at is null and access_token_expires_at > now()`, hash))
 }
 
+// ActiveDesktopSessionBySessionID verifies that a playback ticket's device session is still
+// live. Access tokens rotate every few minutes, but the session id stays stable for the device.
+func (s *Store) ActiveDesktopSessionBySessionID(ctx context.Context, userID, sessionID string) (*DesktopSession, error) {
+	return scanDesktopSession(s.pool.QueryRow(ctx, `
+		select `+desktopSessionColumns+` from desktop_auth_sessions
+		where user_id = $1::uuid and session_id = $2 and revoked_at is null
+		  and absolute_expires_at > now()`, userID, sessionID))
+}
+
 // DesktopSessionByRefreshHash returns the session owning an unexpired refresh token.
 func (s *Store) DesktopSessionByRefreshHash(ctx context.Context, hash string) (*DesktopSession, error) {
 	return scanDesktopSession(s.pool.QueryRow(ctx, `

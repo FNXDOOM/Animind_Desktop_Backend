@@ -35,6 +35,8 @@ func serviceWithCache(t *testing.T, stateCache cache.Store) (*Service, *reposito
 	t.Setenv("LOCAL_STORAGE_PATH", t.TempDir())
 	t.Setenv("DB_MAX_CONNS", "2")
 	t.Setenv("CACHE_NAMESPACE", "animind-auth-test")
+	// These tests exercise session mechanics, not enrollment policy.
+	t.Setenv("ALLOW_SIGNUP", "true")
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -51,7 +53,10 @@ func serviceWithCache(t *testing.T, stateCache cache.Store) (*Service, *reposito
 	t.Cleanup(db.Close)
 
 	if _, err := db.Pool.Exec(ctx, `
-		truncate table watch_parties, watch_party_participants, user_preferences,
+		truncate table notifications, admin_audit_log, profile_shares,
+		         collection_grants, collection_items, media_collections,
+		         user_blocks, friendships, invitation_redemptions, invitations,
+		         platform_owner, watch_parties, watch_party_participants, user_preferences,
 		         watch_history, progress, watchlist, desktop_auth_sessions,
 		         animind_web_sessions, animind_auth_tokens, episodes, shows,
 		         animind_user_identities, animind_users restart identity cascade`); err != nil {

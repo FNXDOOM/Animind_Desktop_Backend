@@ -1,0 +1,70 @@
+{{define "content"}}
+{{$csrf := .CSRF}}
+{{if .CreatedCode}}
+<section class="card">
+  <div class="card-head"><h2>Invitation created</h2></div>
+  <p class="muted">Give this code to one friend. It is shown only on this page.</p>
+  <p><code class="code-block">{{.CreatedCode}}</code></p>
+</section>
+{{end}}
+
+<section class="card">
+  <div class="card-head"><h2>Create invitation</h2></div>
+  <form method="post" action="/admin/invitations" class="form-grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>
+      <span>Label</span>
+      <input class="input" name="hint" maxlength="120" placeholder="e.g. Friend — Aisha">
+    </label>
+    <label>
+      <span>Maximum uses</span>
+      <input class="input" type="number" name="max_uses" min="1" max="1000" value="1" required>
+    </label>
+    <label>
+      <span>Expires at (RFC3339, optional)</span>
+      <input class="input" type="text" name="expires_at" placeholder="2026-12-31T23:59:00Z">
+    </label>
+    <label class="check">
+      <input type="checkbox" name="auto_friend">
+      <span>Make the new account a friend of the platform owner after approval</span>
+    </label>
+    <div><button class="btn btn-primary" type="submit">Generate code</button></div>
+  </form>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2>Existing invitations</h2></div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Label</th><th>Uses</th><th>Expires</th><th>Status</th><th>Created</th><th></th></tr>
+      </thead>
+      <tbody>
+        {{range .Invitations}}
+        <tr>
+          <td><strong>{{if .Hint}}{{.Hint}}{{else}}Invitation{{end}}</strong><small class="muted">by {{.CreatedByName}}</small></td>
+          <td><span class="count">{{.UsedCount}} / {{.MaxUses}}</span></td>
+          <td class="muted">{{if .ExpiresAt}}{{fmtTime .ExpiresAt}}{{else}}Never{{end}}</td>
+          <td>
+            {{if .RevokedAt}}<span class="badge badge-muted">Revoked</span>
+            {{else}}<span class="badge badge-accent">Active</span>{{end}}
+            {{if .AutoFriendOwner}}<span class="badge">Auto-friend</span>{{end}}
+          </td>
+          <td class="muted">{{fmtTime .CreatedAt}}</td>
+          <td class="row-end">
+            {{if not .RevokedAt}}
+            <form method="post" action="/admin/invitations/{{.ID}}/revoke">
+              <input type="hidden" name="csrf" value="{{$csrf}}">
+              <button class="btn btn-sm btn-ghost" type="submit">Revoke</button>
+            </form>
+            {{end}}
+          </td>
+        </tr>
+        {{else}}
+        <tr><td colspan="6" class="empty">No invitations have been created yet.</td></tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+</section>
+{{end}}

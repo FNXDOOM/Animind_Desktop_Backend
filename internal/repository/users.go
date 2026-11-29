@@ -52,12 +52,14 @@ func (s *Store) PoolStats() PoolStats {
 
 const userColumns = `
 	id::text, email, email_normalized, username, avatar_url, password_hash,
-	is_admin, can_download, failed_login_count, locked_until, created_at, updated_at`
+	is_admin, can_download, account_status, friend_code, approved_at,
+	failed_login_count, locked_until, created_at, updated_at`
 
 func scanUser(row pgx.Row) (*User, error) {
 	var u User
 	err := row.Scan(&u.ID, &u.Email, &u.EmailNormalized, &u.Username, &u.AvatarURL, &u.PasswordHash,
-		&u.IsAdmin, &u.CanDownload, &u.FailedLogins, &u.LockedUntil, &u.CreatedAt, &u.UpdatedAt)
+		&u.IsAdmin, &u.CanDownload, &u.AccountStatus, &u.FriendCode, &u.ApprovedAt,
+		&u.FailedLogins, &u.LockedUntil, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -220,7 +222,8 @@ func (s *Store) DeleteUser(ctx context.Context, userID string) error {
 // ListUsers returns accounts for the admin panel, newest first.
 func (s *Store) ListUsers(ctx context.Context, limit, offset int) ([]PublicUser, error) {
 	rows, err := s.pool.Query(ctx, `
-		select id::text, email, username, avatar_url, is_admin, can_download, created_at, updated_at
+		select id::text, email, username, avatar_url, is_admin, can_download, account_status,
+		       created_at, updated_at
 		from animind_users
 		order by created_at desc
 		limit $1 offset $2`, limit, offset)
@@ -232,7 +235,8 @@ func (s *Store) ListUsers(ctx context.Context, limit, offset int) ([]PublicUser,
 	out := make([]PublicUser, 0, 32)
 	for rows.Next() {
 		var u PublicUser
-		if err := rows.Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.IsAdmin, &u.CanDownload, &u.CreatedAt, &u.UpdatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.IsAdmin, &u.CanDownload,
+			&u.AccountStatus, &u.CreatedAt, &u.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
